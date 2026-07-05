@@ -340,7 +340,9 @@
       const gap = it.start - cur.end;
       const dur = cur.end - cur.start;
       const sentenceEnd = /[.!?]["')\]]?$/.test(cur.text);
-      if (gap > 1800 || dur >= 8000 || (sentenceEnd && dur >= 1500) || cur.text.length + it.text.length > 280) {
+      // 尽量按完整句子切块：优先在句号/明显停顿处断开；
+      // 时长上限放宽到 12s，避免把一句话从中间劈开造成翻译和朗读割裂
+      if (gap > 1500 || dur >= 12000 || (sentenceEnd && dur >= 1200) || cur.text.length + it.text.length > 320) {
         chunks.push(cur);
         cur = { ...it };
       } else {
@@ -549,7 +551,7 @@
           { once: true }
         );
         await a.play();
-        prefetchNext(chunk.idx);
+        prefetchAhead(chunk.idx);
         return;
       } catch (e) {
         console.warn("[AI配音] qwen-tts 失败，改用浏览器语音:", e);
@@ -588,14 +590,36 @@
     return url;
   }
 
-  // 预取下一块的 AI 语音，消除切换延迟
-  function prefetchNext(idx) {
-    const next = app.chunks[idx + 1];
-    if (next && next.zh && !next.audioUrl && !next._prefetching) {
-      next._prefetching = true;
-      requestTtsUrl(next)
-        .catch(() => {})
-        .finally(() => (next._prefetching = false));
+  // 滚动预取后面 3 句的 AI 语音，消除切换延迟（顺序请求，避免并发限流）
+  async function prefetchAhead(idx) {
+    for (let i = idx + 1; i <= idx + 3 && i < app.chunks.length; i++) {
+      const c = app.chunks[i];
+      if (!c.zh || c.audioUrl || c._prefetching) continue;
+      c._prefetching = true;
+      try {
+        await requestTtsUrl(c);
+      } catch (e) {
+        // 失败不致命：播放到该句时会降级到浏览器 TTS
+      } finally {
+        c._prefetching = false;
+      }
+    }
+  }
+
+  // 备料阶段：预合成从当前位置起的前几句语音，保证开播即有 AI 声音
+  async function pregenAudio(fromIdx, count) {
+    const end = Math.min(app.chunks.length, fromIdx + count);
+    for (let i = fromIdx; i < end; i++) {
+      if (!app.enabled) return;
+      const c = app.chunks[i];
+      if (!c.zh || c.audioUrl) continue;
+      setStatus(`正在合成语音 ${i - fromIdx + 1}/${end - fromIdx}…`);
+      try {
+        await requestTtsUrl(c);
+      } catch (e) {
+        console.warn("[AI配音] 预合成失败，播放时将降级浏览器语音:", e);
+        return;
+      }
     }
   }
 
@@ -698,10 +722,26 @@
       try {
         app.chunks = await loadSubtitles(videoId);
         if (!app.enabled || app.videoId !== videoId) return;
+
+        // 备料阶段：暂停视频，把全部字幕一次性翻译完，
+        // （AI 语音模式再预合成开头几句），完成后自动恢复播放。
+        const vPrep = getVideo();
+        if (vPrep && !vPrep.paused) vPrep.pause();
+        setStatus(`已解析 ${app.chunks.length} 段字幕，暂停翻译中…`);
+        await translateAll(videoId);
+        if (!app.enabled || app.videoId !== videoId) return;
+
+        if (settings.tts === "qwen" && settings.apiKey) {
+          const startIdx = findPtr(vPrep ? vPrep.currentTime * 1000 : 0);
+          await pregenAudio(startIdx, 6);
+          if (!app.enabled || app.videoId !== videoId) return;
+        }
+
         const vNow = getVideo();
         app.ptr = findPtr(vNow ? vNow.currentTime * 1000 : 0); // 从当前播放位置开始
-        setStatus(`已解析 ${app.chunks.length} 段字幕，翻译中…`);
-        translateAll(videoId); // 后台持续翻译，不阻塞播放
+        app.lastRate = 1.0;
+        setStatus("配音就绪，继续播放 ✓", "ok");
+        if (vNow) vNow.play().catch(() => {}); // 视频已静音，程序恢复播放不受自动播放策略限制
       } catch (e) {
         setStatus(String(e.message || e), "err");
         disableDubbing(true);
