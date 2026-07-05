@@ -29,7 +29,10 @@
     chunks: [], // {idx,start,end,text,zh,audioUrl}
     loading: false,
     translatedCount: 0,
-    lastSpokenIdx: -1,
+    ptr: 0, // 下一个待播放的块索引（顺序推进）
+    speaking: false,
+    lastRate: 1.0, // 上一句语速，用于平滑过渡
+    currentUtterance: null,
     speakToken: 0, // 防止过期的异步 TTS 回来后还播放
     prevMuted: false,
     audioEl: null, // qwen-tts 播放器
@@ -472,10 +475,13 @@
 
   function stopSpeech() {
     app.speakToken++;
+    app.speaking = false;
     try {
       speechSynthesis.cancel();
     } catch (e) {}
     if (app.audioEl) {
+      app.audioEl.onended = null;
+      app.audioEl.onerror = null;
       app.audioEl.pause();
       app.audioEl.removeAttribute("src");
     }
@@ -497,10 +503,31 @@
     }
   }
 
-  async function speakChunk(chunk) {
+  // 计算本句语速：匀速缓追，不做单句冲刺。
+  // fit —— 中文念完所需时长与原句时长的比值（只压不到 1.3 倍）；
+  // lag —— 当前落后秒数，分摊到后续 ~12 秒逐渐追回（每落后 1 秒仅加速约 8%）；
+  // 再与上一句语速做平滑，避免忽快忽慢。
+  function calcRate(naturalSec, slotSec, lagSec) {
+    const fit = naturalSec / Math.max(slotSec, 0.5);
+    const target = clamp(Math.max(fit, 1.0) + Math.min(lagSec / 12, 0.25), 0.95, 1.3);
+    const smoothed = target * 0.6 + app.lastRate * 0.4;
+    app.lastRate = smoothed;
+    return clamp(settings.rate * smoothed, 0.8, 1.45);
+  }
+
+  // 播放一句。原则：说完才接下一句（绝不中途掐断），落后靠温和加速+原声间隙慢慢追回。
+  async function speakChunk(chunk, tNowMs) {
     stopSpeech();
     const token = app.speakToken;
-    const durSec = Math.max(0.8, (chunk.end - chunk.start) / 1000);
+    app.speaking = true;
+    const slotSec = (chunk.end - chunk.start) / 1000;
+    const lagSec = Math.max(0, (tNowMs - chunk.start) / 1000);
+
+    const finish = () => {
+      if (token !== app.speakToken) return; // 已被新的播放/停止取代
+      app.speaking = false;
+      scheduleNext(); // 念完立刻接下一句，消除空档
+    };
 
     if (settings.tts === "qwen" && settings.apiKey) {
       try {
@@ -508,14 +535,16 @@
         if (token !== app.speakToken || !app.enabled) return;
         if (!app.audioEl) app.audioEl = new Audio();
         const a = app.audioEl;
+        a.onended = finish;
+        a.onerror = finish;
         a.src = url;
-        // 用变速把中文语音压进原句时长，保持同步
         a.addEventListener(
           "loadedmetadata",
           () => {
             if (token !== app.speakToken) return;
-            const fit = a.duration && isFinite(a.duration) ? a.duration / durSec : 1;
-            a.playbackRate = clamp(fit * settings.rate, 0.85, 1.9);
+            const naturalSec =
+              a.duration && isFinite(a.duration) ? a.duration : chunk.zh.length / 4.3;
+            a.playbackRate = calcRate(naturalSec, slotSec, lagSec);
           },
           { once: true }
         );
@@ -531,14 +560,19 @@
     // 浏览器内置 TTS。cancel() 后立刻 speak() 在 Chrome 上偶发被忽略，
     // 稍作延迟规避（并用 token 确认没有被更新的播放请求取代）。
     setTimeout(() => {
-      if (token !== app.speakToken || !app.enabled) return;
+      if (token !== app.speakToken || !app.enabled) {
+        if (token === app.speakToken) app.speaking = false;
+        return;
+      }
       const u = new SpeechSynthesisUtterance(chunk.zh);
+      app.currentUtterance = u; // 持有引用，防 GC 导致 onend 不触发
       u.lang = "zh-CN";
       const voice = pickZhVoice();
       if (voice) u.voice = voice;
-      // 按"中文语速约 5 字/秒"估算变速系数，压进原句时长
-      const fit = chunk.zh.length / (durSec * 5);
-      u.rate = clamp(settings.rate * clamp(fit, 0.9, 1.7), 0.7, 2.0);
+      // 中文朗读速度按 ~4.3 字/秒(rate=1)估算
+      u.rate = calcRate(chunk.zh.length / 4.3, slotSec, lagSec);
+      u.onend = finish;
+      u.onerror = finish;
       speechSynthesis.speak(u);
     }, 40);
   }
@@ -571,20 +605,44 @@
 
   // ---------------- 同步调度器 ----------------
 
-  function findChunkAt(tMs) {
+  const MAX_LAG_MS = 6000; // 允许的最大追赶延迟，落后超过则丢弃该句止损
+  // 追赶策略是"匀速缓追"：语速最多温和上浮，落后主要靠原声的句间停顿自然吸收，
+  // 所以容忍窗口放宽到 6 秒，尽量不丢句。
+  const PREROLL_MS = 250; // 提前量，抵消 TTS 启动延迟
+
+  // 第一个"原声还没结束"的块索引
+  function findPtr(tMs) {
     const arr = app.chunks;
     let lo = 0,
       hi = arr.length - 1,
-      ans = -1;
+      ans = arr.length;
     while (lo <= hi) {
       const m = (lo + hi) >> 1;
-      if (arr[m].start <= tMs + 250) {
+      if (arr[m].end > tMs) {
         ans = m;
-        lo = m + 1;
-      } else hi = m - 1;
+        hi = m - 1;
+      } else lo = m + 1;
     }
-    if (ans >= 0 && arr[ans].end > tMs - 400) return ans;
-    return -1;
+    return ans;
+  }
+
+  function scheduleNext() {
+    if (!app.enabled || app.speaking) return;
+    const v = getVideo();
+    if (!v || v.paused || v.seeking) return;
+    const tMs = v.currentTime * 1000;
+    // 只丢弃已彻底过期的句子（落后超过 MAX_LAG），轻微落后靠加速追回
+    while (app.ptr < app.chunks.length && app.chunks[app.ptr].end < tMs - MAX_LAG_MS) {
+      app.ptr++;
+    }
+    const chunk = app.chunks[app.ptr];
+    if (!chunk || chunk.start > tMs + PREROLL_MS) return; // 还没到下一句
+    if (!chunk.zh) {
+      setStatus("等待翻译该片段…");
+      return;
+    }
+    app.ptr++;
+    speakChunk(chunk, tMs);
   }
 
   function tick() {
@@ -594,17 +652,7 @@
     if (!v.muted) v.muted = true; // 持续压制原声（防止 YouTube 播放器自己恢复）
     if (v.paused || v.seeking) return;
     if (speechSynthesis.paused) speechSynthesis.resume();
-
-    const tMs = v.currentTime * 1000;
-    const idx = findChunkAt(tMs);
-    if (idx < 0 || idx === app.lastSpokenIdx) return;
-    const chunk = app.chunks[idx];
-    if (!chunk.zh) {
-      setStatus("等待翻译该片段…");
-      return;
-    }
-    app.lastSpokenIdx = idx;
-    speakChunk(chunk);
+    scheduleNext();
   }
 
   function attachVideoEvents() {
@@ -616,11 +664,8 @@
     v.addEventListener("seeking", () => {
       if (!app.enabled) return;
       stopSpeech();
-      app.lastSpokenIdx = -1;
-    });
-    v.addEventListener("ratechange", () => {
-      // 用户改视频倍速时，简单重置让下一块重新对齐
-      app.lastSpokenIdx = -1;
+      app.ptr = findPtr(v.currentTime * 1000); // 拖动进度条后从新位置重新对齐
+      app.lastRate = 1.0; // 新位置从自然语速起步
     });
   }
 
@@ -648,11 +693,13 @@
       app.videoId = videoId;
       app.chunks = [];
       app.translatedCount = 0;
-      app.lastSpokenIdx = -1;
+      app.ptr = 0;
       app.loading = true;
       try {
         app.chunks = await loadSubtitles(videoId);
         if (!app.enabled || app.videoId !== videoId) return;
+        const vNow = getVideo();
+        app.ptr = findPtr(vNow ? vNow.currentTime * 1000 : 0); // 从当前播放位置开始
         setStatus(`已解析 ${app.chunks.length} 段字幕，翻译中…`);
         translateAll(videoId); // 后台持续翻译，不阻塞播放
       } catch (e) {
@@ -663,6 +710,8 @@
         app.loading = false;
       }
     } else {
+      const vNow = getVideo();
+      app.ptr = findPtr(vNow ? vNow.currentTime * 1000 : 0); // 重新开启时从当前位置对齐
       setStatus("配音已开启", "ok");
       if (app.translatedCount < app.chunks.length) translateAll(videoId); // 续翻剩余片段
     }
@@ -679,7 +728,6 @@
     }
     const v = getVideo();
     if (v) v.muted = app.prevMuted;
-    app.lastSpokenIdx = -1;
     if (!keepStatus) setStatus("");
     refreshBtn();
   }
