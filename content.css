@@ -1,0 +1,62 @@
+#yt-ai-dub-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+  font-family: "Roboto", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+#yt-ai-dub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 18px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  color: #fff;
+  background: linear-gradient(135deg, #e0322f, #b31217);
+  transition: filter 0.15s ease, transform 0.05s ease;
+}
+
+#yt-ai-dub-btn:hover {
+  filter: brightness(1.12);
+}
+
+#yt-ai-dub-btn:active {
+  transform: scale(0.97);
+}
+
+#yt-ai-dub-btn.on {
+  background: linear-gradient(135deg, #1a9c56, #0f7a40);
+  box-shadow: 0 0 0 2px rgba(26, 156, 86, 0.25);
+}
+
+#yt-ai-dub-status {
+  font-size: 13px;
+  color: var(--yt-spec-text-secondary, #aaa);
+}
+
+#yt-ai-dub-status[data-kind="ok"] {
+  color: #2ba640;
+}
+
+#yt-ai-dub-status[data-kind="err"] {
+  color: #e0322f;
+}
+
+#yt-ai-dub-gear {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+
+#yt-ai-dub-gear:hover {
+  opacity: 1;
+}

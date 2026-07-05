@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>YouTube AI 中文配音 — 设置</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: "PingFang SC", "Microsoft YaHei", "Roboto", sans-serif;
+      max-width: 620px;
+      margin: 40px auto;
+      padding: 0 20px;
+      line-height: 1.6;
+    }
+    h1 { font-size: 20px; display: flex; align-items: center; gap: 8px; }
+    fieldset {
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      border-radius: 10px;
+      margin: 18px 0;
+      padding: 14px 18px;
+    }
+    legend { font-weight: 600; padding: 0 6px; }
+    label { display: block; margin: 10px 0 4px; font-size: 14px; }
+    select, input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid rgba(128, 128, 128, 0.45);
+      border-radius: 6px;
+      font-size: 14px;
+      box-sizing: border-box;
+      background: transparent;
+      color: inherit;
+    }
+    input[type="range"] { width: 70%; vertical-align: middle; }
+    .hint { font-size: 12.5px; opacity: 0.65; margin-top: 3px; }
+    .hint a { color: #e0322f; }
+    .row { display: flex; gap: 10px; align-items: center; margin-top: 18px; }
+    button {
+      padding: 9px 22px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    #save { background: #e0322f; color: #fff; font-weight: 600; }
+    #test { background: rgba(128, 128, 128, 0.18); color: inherit; }
+    #msg { font-size: 13.5px; }
+    #msg.ok { color: #2ba640; }
+    #msg.err { color: #e0322f; }
+  </style>
+</head>
+<body>
+  <h1>🎙️ YouTube AI 中文配音 — 设置</h1>
+  <p class="hint">免费模式开箱即用；填入阿里云百炼 API Key 可启用大模型翻译与 AI 语音，效果更好。</p>
+
+  <fieldset>
+    <legend>翻译引擎</legend>
+    <label for="translator">引擎</label>
+    <select id="translator">
+      <option value="google">Google 翻译（免费，无需配置）</option>
+      <option value="qwen">通义千问大模型（质量更高，需 API Key）</option>
+    </select>
+    <label for="qwenModel">千问模型名</label>
+    <input type="text" id="qwenModel" placeholder="qwen-plus" />
+    <div class="hint">如 qwen-plus / qwen-turbo / qwen-max，仅在选择千问引擎时生效。</div>
+  </fieldset>
+
+  <fieldset>
+    <legend>语音引擎（TTS）</legend>
+    <label for="tts">引擎</label>
+    <select id="tts">
+      <option value="browser">浏览器内置语音（免费，零延迟）</option>
+      <option value="qwen">通义 qwen-tts AI 语音大模型（音质好，需 API Key）</option>
+    </select>
+    <label for="ttsVoice">AI 音色（qwen-tts）</label>
+    <select id="ttsVoice">
+      <option value="Cherry">Cherry（女声·芊悦）</option>
+      <option value="Serena">Serena（女声·苏瑶）</option>
+      <option value="Ethan">Ethan（男声·晨煦）</option>
+      <option value="Chelsie">Chelsie（女声·千雪）</option>
+    </select>
+    <label for="rate">语速：<span id="rateVal">1.0</span>x</label>
+    <input type="range" id="rate" min="0.7" max="1.5" step="0.05" />
+  </fieldset>
+
+  <fieldset>
+    <legend>阿里云百炼 API Key</legend>
+    <label for="apiKey">API Key（sk-…）</label>
+    <input type="password" id="apiKey" placeholder="sk-xxxxxxxxxxxxxxxx" />
+    <div class="hint">
+      在 <a href="https://bailian.console.aliyun.com/?apiKey=1" target="_blank">阿里云百炼控制台</a> 获取。
+      仅保存在浏览器本地（chrome.storage），只发送给阿里云官方接口。
+    </div>
+  </fieldset>
+
+  <div class="row">
+    <button id="save">保存设置</button>
+    <button id="test">测试连接</button>
+    <span id="msg"></span>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>
